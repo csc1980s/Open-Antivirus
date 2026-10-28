@@ -1,0 +1,2 @@
+# SecurE Antivirus - SHA-256 False Positive Allowlist (.sfp)
+# Format: <sha256_hash> [optional comment / filename]

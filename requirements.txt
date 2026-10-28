@@ -1,0 +1,6 @@
+yara-python>=4.5
+pefile>=2023.2.7
+psutil>=5.9
+requests>=2.31
+cryptography>=42.0
+pywin32>=306; sys_platform == "win32"

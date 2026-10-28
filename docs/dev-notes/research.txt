@@ -1,0 +1,50 @@
+This document summarizes the research for the Python-based antivirus and malware removal tool.
+
+## Malware Detection Techniques
+
+1.  **Signature-Based Detection:**
+    *   This method involves comparing file hashes (MD5, SHA1, SHA256) against a database of known malware signatures.
+    *   It is effective against known threats but cannot detect new or unknown malware.
+    *   Examples: `Len-Stevens/Python-Antivirus`.
+
+2.  **Heuristic and Behavioral Analysis:**
+    *   This technique focuses on detecting suspicious patterns, actions, or behaviors in files or running processes.
+    *   It can identify new and unknown malware by analyzing characteristics like API calls, file system modifications, and network connections.
+    *   Examples: `Neartha`, `PYAS`.
+
+3.  **YARA Rules:**
+    *   YARA is a powerful tool for creating rules to identify and classify malware based on textual or binary patterns.
+    *   It provides a flexible and effective way to create custom detection signatures.
+    *   Examples: `KicomAV`, `PYAS`.
+
+4.  **Integration with Existing Engines:**
+    *   Leveraging established open-source antivirus engines like ClamAV through Python wrappers can provide a robust scanning capability without reinventing the wheel.
+
+## Proposed Approach for this Project
+
+For the initial version of this antivirus tool, a hybrid approach will be adopted:
+
+1.  **Signature-Based Scanning:**
+    *   A core feature will be scanning files and comparing their hashes against a database of known malware signatures.
+    *   We will need to source and maintain a malware signature database.
+
+2.  **YARA Rule-Based Scanning:**
+    *   Incorporate YARA to allow for more flexible and powerful pattern matching capabilities.
+    *   This will enable the detection of malware families and variants that may not have a known hash signature.
+
+## Potential Open-Source Code and Libraries
+
+*   **`hashlib`:** A standard Python library for calculating file hashes (MD5, SHA1, SHA256).
+*   **`yara-python`:** The official Python library for using YARA.
+*   **`requests`:** For downloading malware signature databases.
+
+## Project Structure
+
+The project will be structured as follows:
+
+*   `main.py`: The main entry point for the antivirus application.
+*   `scanner.py`: Contains the core scanning logic (signature and YARA-based).
+*   `database.py`: Manages the malware signature database.
+*   `rules/`: A directory to store YARA rules.
+*   `quarantine/`: A directory to move infected files to.
+*   `logs/`: A directory for logging scan results and errors.

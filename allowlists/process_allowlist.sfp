@@ -1,0 +1,4 @@
+# Process Allowlist (SHA-256 hashes)
+# Format: hash[:size:name] # optional comment
+# Example automation tools that safely spawn child processes:
+# PowerShell ISE, Visual Studio Code integrated terminal, etc.

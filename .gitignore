@@ -1,0 +1,44 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# --- PyInstaller build output ---
+build/
+dist/
+*.exe
+*.pkg
+
+# --- .NET build output ---
+**/bin/
+**/obj/
+BrowserGuard/publish/
+.vs/
+*.user
+
+# --- Runtime data (generated on each machine; may contain local paths) ---
+malware_database.txt
+malware_database.txt.sha256
+hash_cache.json
+known_clean_bloom.bin
+logs/
+*.log
+
+# --- Quarantine: NEVER commit (live malware samples + encryption key) ---
+quarantine/
+quarantine_vault/
+.vault_key
+*.locked
+
+# --- Test samples / scratch ---
+temp_*
+test_out.txt
+*.backup*
+NUL
+
+# --- Local tool config ---
+.claude/settings.local.json
+.aider*
+.env
