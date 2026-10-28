@@ -1,6 +1,6 @@
-# SecurE Antivirus
+# Open-Antivirus
 
-A layered, Windows-focused antivirus prototype written in Python, plus **BrowserGuard**, a companion .NET 8 app that detects and reverses browser hijacks.
+An open-source, layered, Windows-focused antivirus prototype written in Python (the app window is titled "SecurE Antivirus"), plus **BrowserGuard**, a companion .NET 8 app that detects and reverses browser hijacks.
 
 > **Status:** educational / experimental. This is not a replacement for Microsoft Defender or a commercial endpoint product.
 
