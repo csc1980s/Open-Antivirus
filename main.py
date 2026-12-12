@@ -6,7 +6,7 @@ import threading
 import time
 import subprocess
 import tkinter as tk
-from tkinter import filedialog, scrolledtext, ttk, messagebox
+from tkinter import filedialog, scrolledtext, simpledialog, ttk, messagebox
 from datetime import datetime
 
 if sys.platform == "win32":
@@ -17,7 +17,7 @@ if sys.platform == "win32":
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-from database import load_database, download_database
+from database import AuthKeyError, download_database, load_credential, load_database, save_credential
 from scanner import scan_directory, scan_file, inspect_pe_file
 from prototype_defense import QuarantineVault, AllowlistGatekeeper, CanaryRansomwareWatchdog
 
@@ -111,6 +111,7 @@ class AntivirusGUI:
 
         # Initialize Core Defensive Engines
         self.vault = QuarantineVault(vault_dir=VAULT_DIR)
+        self.auth_key_rejected = False
         self.gatekeeper = AllowlistGatekeeper()
         self.watchdog = CanaryRansomwareWatchdog()
         self.scanning = False
@@ -1196,7 +1197,33 @@ class AntivirusGUI:
             self.do_update_db()
 
     def manual_update_db(self):
+        try:
+            if self.auth_key_rejected:
+                raise AuthKeyError("abuse.ch rejected the saved Auth-Key. Enter a new one.")
+            load_credential()
+        except AuthKeyError as e:
+            if not self.prompt_auth_key(str(e)):
+                return
         threading.Thread(target=self.do_update_db, daemon=True).start()
+
+    def prompt_auth_key(self, reason):
+        """Asks for the abuse.ch key or export link and saves it. Returns True once saved."""
+        text = simpledialog.askstring(
+            "abuse.ch Auth-Key",
+            f"{reason}\n\n"
+            "Paste your Auth-Key (adds malware from the last 48 hours), or the full SHA256\n"
+            "download link from https://bazaar.abuse.ch/export/ (gets the complete list).\n\n"
+            "It is stored encrypted on this PC.",
+            show="*", parent=self.root)
+        if not text:
+            return False
+        try:
+            save_credential(text)
+        except Exception as e:
+            messagebox.showerror("abuse.ch Auth-Key", str(e))
+            return False
+        self.auth_key_rejected = False
+        return True
 
     def do_update_db(self):
         self.log_message("Downloading latest signature definitions...")
@@ -1205,6 +1232,9 @@ class AntivirusGUI:
             download_database()
             self.log_message("✅ Definitions downloaded and synced successfully.", level="SAFE")
             self.set_gui_state("safe", "System Shields Fully Operational", "Database definitions updated to current release.")
+        except AuthKeyError as e:
+            self.auth_key_rejected = True
+            self.log_message(f"❌ Definitions not updated: {e} Then click Update Definitions.", level="WARN")
         except Exception as e:
             self.log_message(f"❌ Failed to download definitions: {e}", level="WARN")
         finally:

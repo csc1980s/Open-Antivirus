@@ -42,3 +42,6 @@ NUL
 .claude/settings.local.json
 .aider*
 .env
+
+# --- abuse.ch Auth-Key (DPAPI-encrypted) ---
+abuse_ch_auth.bin

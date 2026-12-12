@@ -6,7 +6,7 @@ An open-source, layered, Windows-focused antivirus prototype written in Python (
 
 ## Features
 
-- **Signature scanning:** SHA-256 lookup against the [MalwareBazaar](https://bazaar.abuse.ch/) hash feed (downloaded on first run).
+- **Signature scanning:** SHA-256 lookup against the [MalwareBazaar](https://bazaar.abuse.ch/) hash feed (free abuse.ch key required).
 - **YARA rules:** custom rules in [`rules/`](rules/).
 - **PE heuristics:** section entropy, import-hash (imphash) intelligence, and Authenticode signature checks to reduce false positives on signed installers.
 - **Allowlisting:** SHA-256/MD5 false-positive lists in [`allowlists/`](allowlists/) and a Bloom filter of known-clean files.
@@ -29,7 +29,18 @@ pip install -r requirements.txt
 python main.py
 ```
 
-On first launch the scanner downloads the MalwareBazaar hash list (~75 MB) into `malware_database.txt`. That file, the hash cache and the quarantine vault are created locally and are git-ignored.
+### Malware signatures
+
+abuse.ch requires a free personal Auth-Key for downloads:
+
+1. Create a key at <https://auth.abuse.ch/>.
+2. Click **Update Definitions** in the app and paste one of:
+   - the full SHA256 download link from the [export page](https://bazaar.abuse.ch/export/) while logged in. This gets the complete list and is recommended for a new install.
+   - just the Auth-Key. This adds only hashes from the last 48 hours to your existing database.
+
+The key is stored encrypted for your Windows account in `abuse_ch_auth.bin`. You can set the `ABUSE_CH_AUTH_KEY` environment variable instead. Scans need the signature database, so do this before the first scan.
+
+Signatures are saved in `malware_database.txt`. That file, the key, the hash cache and the quarantine vault are created locally and are git-ignored.
 
 ### Optional hardening
 

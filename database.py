@@ -1,142 +1,192 @@
-import os
-import requests
-import zipfile
+import hashlib
 import io
+import os
+import re
+import sys
+import zipfile
+from urllib.parse import urlparse
+
+import requests
 
 # The path to the malware signature database file
 DATABASE_FILE = "malware_database.txt"
 
-# The URL to download the malware signature database from
-DATABASE_URL = "https://bazaar.abuse.ch/export/txt/sha256/full/"
+# abuse.ch file exports need a free personal Auth-Key (https://auth.abuse.ch/).
+# Since 21 October 2026 the old keyless export URLs answer "410 Gone".
+EXPORT_HOST = "mb-api.abuse.ch"
+EXPORT_PATH = "/v2/files/exports/"
+EXPORT_PAGE = "https://bazaar.abuse.ch/export/"
+# Used when only a key is given: hashes added in the last 48 hours, merged into the database
+DEFAULT_EXPORT = "recent.csv"
 
-import re
-import hashlib
+# The credential is stored DPAPI-encrypted, or can be supplied by environment variable
+CREDENTIAL_FILE = "abuse_ch_auth.bin"
+CREDENTIAL_ENV = "ABUSE_CH_AUTH_KEY"
+
+MIN_SIGNATURES = 1000
+_HASH_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+
+
+class AuthKeyError(Exception):
+    """The abuse.ch Auth-Key is missing, malformed or rejected."""
+
+
+def parse_credential(text):
+    """
+    Accepts an Auth-Key, or a full export link copied from the abuse.ch export page.
+    Returns (auth_key, export_filename). Links to any other host are refused.
+    """
+    text = (text or "").strip()
+    filename = DEFAULT_EXPORT
+    key = text
+    if "/" in text:
+        url = urlparse(text)
+        parts = url.path[len(EXPORT_PATH):].split("/") if url.path.startswith(EXPORT_PATH) else []
+        if url.scheme != "https" or url.netloc != EXPORT_HOST or len(parts) != 2:
+            raise AuthKeyError(f"That is not an abuse.ch export link (https://{EXPORT_HOST}{EXPORT_PATH}...).")
+        key, filename = parts
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", key) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", filename):
+        raise AuthKeyError("That does not look like a valid abuse.ch Auth-Key or export link.")
+    return key, filename
+
+
+def save_credential(text):
+    """Validates the key or export link and stores it encrypted for the current Windows user."""
+    parse_credential(text)
+    if sys.platform != "win32":
+        raise AuthKeyError(f"Set the {CREDENTIAL_ENV} environment variable instead.")
+    import win32crypt
+    data = win32crypt.CryptProtectData(text.strip().encode("utf-8"), "SecurE_AbuseCh_Auth", None, None, None, 0)
+    with open(CREDENTIAL_FILE, "wb") as f:
+        f.write(data)
+
+
+def load_credential():
+    """Returns (auth_key, export_filename), or raises AuthKeyError if none is usable."""
+    text = os.environ.get(CREDENTIAL_ENV)
+    if not text and os.path.exists(CREDENTIAL_FILE):
+        try:
+            import win32crypt
+            with open(CREDENTIAL_FILE, "rb") as f:
+                text = win32crypt.CryptUnprotectData(f.read(), None, None, None, 0)[1].decode("utf-8")
+        except Exception:
+            raise AuthKeyError("The saved abuse.ch Auth-Key cannot be unlocked. Enter it again.") from None
+    if not text:
+        raise AuthKeyError("A free abuse.ch Auth-Key is required. Get one at https://auth.abuse.ch/")
+    return parse_credential(text)
+
+
+def _fetch_export(key, filename):
+    # Errors are re-raised without the URL because it contains the Auth-Key
+    try:
+        response = requests.get(f"https://{EXPORT_HOST}{EXPORT_PATH}{key}/{filename}", timeout=60)
+    except requests.RequestException as e:
+        raise RuntimeError(f"Could not reach {EXPORT_HOST} ({type(e).__name__})") from None
+    if response.status_code in (401, 403):
+        raise AuthKeyError("abuse.ch rejected the Auth-Key. Check it at https://auth.abuse.ch/")
+    if response.status_code != 200:
+        raise RuntimeError(f"{EXPORT_HOST} returned HTTP {response.status_code} for {filename}")
+    return response.content
+
+
+def _extract_hashes(content):
+    """Reads the SHA-256 hashes from a plain-text or CSV export, zipped or not."""
+    if zipfile.is_zipfile(io.BytesIO(content)):
+        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            names = [n for n in zf.namelist() if n.endswith((".txt", ".csv"))]
+            if not names:
+                raise ValueError("No .txt or .csv file found in ZIP archive")
+            content = zf.read(names[0])
+    hashes = set()
+    for line in content.decode("utf-8", errors="ignore").splitlines():
+        if not line.startswith("#"):
+            # First match only: in CSV exports sha256_hash comes before free-text columns
+            match = _HASH_RE.search(line)
+            if match:
+                hashes.add(match.group().lower())
+    return hashes
+
+
+def _checksum_matches():
+    """True/False against DATABASE_FILE.sha256, or None if there is no checksum file."""
+    checksum_file = f"{DATABASE_FILE}.sha256"
+    if not os.path.exists(checksum_file):
+        return None
+    with open(checksum_file, "r", encoding="utf-8") as f:
+        expected_hash = f.read().strip().lower()
+    h = hashlib.sha256()
+    with open(DATABASE_FILE, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest() == expected_hash
+
 
 def download_database():
     """
-    Downloads the latest malware signature database from the DATABASE_URL.
-    Enforces cryptographic format validation and atomic file replacement to prevent
-    MITM tampering or corrupt signature database injection (CVSS 8.8).
+    Updates the malware signature database from MalwareBazaar.
+    A full export replaces the database; a "recent" export is merged into it.
+    The file is replaced atomically, so a failed update leaves the old database in place.
     """
-    print("Downloading latest malware signature database with integrity validation...")
-    tmp_file = f"{DATABASE_FILE}.tmp"
-    valid_hashes = set()
-    
-    try:
-        response = requests.get(DATABASE_URL, timeout=30)
-        response.raise_for_status()
+    key, filename = load_credential()
+    print(f"Downloading malware signatures ({filename})...")
+    hashes = _extract_hashes(_fetch_export(key, filename))
+    if not hashes:
+        raise ValueError(f"No SHA-256 signatures found in {filename}")
 
-        # FIX: abuse.ch serves database as ZIP archive, decompress first
-        try:
-            # Try to extract as ZIP archive
-            with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
-                # Find the text file in the archive (usually full_sha256.txt)
-                txt_files = [name for name in zf.namelist() if name.endswith('.txt')]
-                if not txt_files:
-                    raise ValueError("No .txt file found in ZIP archive")
-
-                # Extract and process the first .txt file
-                with zf.open(txt_files[0]) as txt_file:
-                    content = txt_file.read().decode('utf-8', errors='ignore')
-
-                # Write to temporary staging file
-                with open(tmp_file, "w", encoding="utf-8") as f:
-                    for line in content.splitlines():
-                        if line:
-                            f.write(line + "\n")
-                            cleaned = line.strip()
-                            if not cleaned.startswith("#") and re.match(r"^[a-fA-F0-9]{64}$", cleaned):
-                                valid_hashes.add(cleaned.lower())
-
-        except zipfile.BadZipFile:
-            # Fallback: Not a ZIP file, treat as plain text
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                for line in response.iter_lines(decode_unicode=True):
-                    if line:
-                        # Ensure line is str, not bytes
-                        if isinstance(line, bytes):
-                            line = line.decode('utf-8', errors='ignore')
-
-                        f.write(line + "\n")
-                        cleaned = line.strip()
-                        if not cleaned.startswith("#") and re.match(r"^[a-fA-F0-9]{64}$", cleaned):
-                            valid_hashes.add(cleaned.lower())
-
-        # Verify integrity: Enforce minimum valid signature threshold
-        if len(valid_hashes) < 1000:
-            if os.path.exists(tmp_file):
-                os.remove(tmp_file)
-            raise ValueError(f"Integrity check failed: Expected >= 1,000 valid SHA-256 signatures, got {len(valid_hashes)}")
-
-        # Calculate database checksum and atomically replace
-        sha256_hash = hashlib.sha256()
-        with open(tmp_file, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                sha256_hash.update(chunk)
-        db_digest = sha256_hash.hexdigest()
-
-        # Atomic file replacement
+    if "recent" in filename.lower():
         if os.path.exists(DATABASE_FILE):
-            os.replace(tmp_file, DATABASE_FILE)
-        else:
-            os.rename(tmp_file, DATABASE_FILE)
+            if _checksum_matches() is False:
+                raise ValueError("Local database failed its checksum, so recent signatures were not merged. "
+                                 f"Use the full SHA256 export link from {EXPORT_PAGE}")
+            hashes |= _read_database()
+    elif len(hashes) < MIN_SIGNATURES:
+        raise ValueError(f"Integrity check failed: Expected >= {MIN_SIGNATURES:,} valid SHA-256 signatures, "
+                         f"got {len(hashes)}")
 
-        # Store verified checksum
-        with open(f"{DATABASE_FILE}.sha256", "w", encoding="utf-8") as f:
-            f.write(db_digest)
-
-        print(f"Malware signature database validated successfully: {len(valid_hashes):,} signatures verified (SHA-256: {db_digest[:16]}...).")
-        return True
-    except Exception as e:
+    data = ("# MalwareBazaar SHA-256 signatures (https://bazaar.abuse.ch/)\n"
+            + "\n".join(sorted(hashes)) + "\n").encode("utf-8")
+    tmp_file = f"{DATABASE_FILE}.tmp"
+    try:
+        with open(tmp_file, "wb") as f:
+            f.write(data)
+        os.replace(tmp_file, DATABASE_FILE)
+    finally:
         if os.path.exists(tmp_file):
-            try:
-                os.remove(tmp_file)
-            except Exception:
-                pass
-        print(f"Error downloading or verifying malware database: {e}")
-        raise
+            os.remove(tmp_file)
+    db_digest = hashlib.sha256(data).hexdigest()
+    with open(f"{DATABASE_FILE}.sha256", "w", encoding="utf-8") as f:
+        f.write(db_digest)
+
+    print(f"Malware signature database updated: {len(hashes):,} signatures (SHA-256: {db_digest[:16]}...).")
+    return True
+
+
+def _read_database():
+    """Tries multiple encodings to handle files saved manually (e.g., from Notepad)."""
+    for encoding in ["utf-8-sig", "utf-16"]:
+        try:
+            with open(DATABASE_FILE, "r", encoding=encoding) as f:
+                return {line.strip().lower() for line in f if line.strip() and not line.startswith("#")}
+        except UnicodeError:
+            continue
+    raise ValueError(f"{DATABASE_FILE} is not a readable text file")
+
 
 def load_database():
     """
-    Loads the malware signature database from the DATABASE_FILE.
-    Verifies cryptographic checksum against DATABASE_FILE.sha256 to ensure on-disk integrity.
-    Tries multiple encodings to handle files saved manually (e.g., from Notepad).
+    Loads the malware signature database, downloading it first if it is missing.
+    The checksum detects on-disk corruption; on a mismatch a new download is attempted.
     """
     if not os.path.exists(DATABASE_FILE):
         download_database()
-
-    # Verify on-disk cryptographic checksum if checksum file is present
-    checksum_file = f"{DATABASE_FILE}.sha256"
-    if os.path.exists(checksum_file):
+    elif _checksum_matches() is False:
+        print("[Security Warning] Database checksum mismatch detected! Re-downloading...")
         try:
-            with open(checksum_file, "r", encoding="utf-8") as f:
-                expected_hash = f.read().strip().lower()
-            h = hashlib.sha256()
-            with open(DATABASE_FILE, "rb") as f:
-                for chunk in iter(lambda: f.read(65536), b""):
-                    h.update(chunk)
-            actual_hash = h.hexdigest().lower()
-            if actual_hash != expected_hash:
-                print(f"[Security Warning] Database checksum mismatch detected! Tampering or corruption suspected. Re-downloading...")
-                download_database()
+            download_database()
         except Exception as e:
-            print(f"[Warning] Checksum validation check encountered: {e}")
+            print(f"[Warning] Could not replace the database: {e}")
+    return _read_database()
 
-    encodings_to_try = ["utf-8", "utf-16le", "utf-8-sig"]
-    for encoding in encodings_to_try:
-        try:
-            with open(DATABASE_FILE, "r", encoding=encoding) as f:
-                return {line.strip() for line in f if not line.startswith("#")}
-        except UnicodeDecodeError:
-            continue
-            
-    # If all fail, try without specifying encoding (system default)
-    try:
-         with open(DATABASE_FILE, "r") as f:
-             return {line.strip() for line in f if not line.startswith("#")}
-    except Exception as e:
-         print(f"Error loading database: {e}")
-         return set()
 
 if __name__ == "__main__":
     download_database()
