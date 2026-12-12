@@ -17,7 +17,7 @@ if sys.platform == "win32":
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-from database import AuthKeyError, download_database, load_credential, load_database, save_credential
+from database import AuthKeyError, download_database, load_database, save_credential
 from scanner import scan_directory, scan_file, inspect_pe_file
 from prototype_defense import QuarantineVault, AllowlistGatekeeper, CanaryRansomwareWatchdog
 
@@ -111,7 +111,6 @@ class AntivirusGUI:
 
         # Initialize Core Defensive Engines
         self.vault = QuarantineVault(vault_dir=VAULT_DIR)
-        self.auth_key_rejected = False
         self.gatekeeper = AllowlistGatekeeper()
         self.watchdog = CanaryRansomwareWatchdog()
         self.scanning = False
@@ -374,6 +373,15 @@ class AntivirusGUI:
                                     highlightbackground=self.c_card_border, highlightthickness=1,
                                     command=self.manual_update_db)
         self.btn_update.pack(side=tk.RIGHT)
+
+        self.btn_auth_key = tk.Button(action_bar, text="🔑", 
+                                      font=("Segoe UI", 10, "bold"), 
+                                      bg=self.c_card, fg=self.c_text, 
+                                      activebackground=self.c_active_tab, activeforeground=self.c_text,
+                                      relief="flat", padx=12, pady=12, bd=0, cursor="hand2",
+                                      highlightbackground=self.c_card_border, highlightthickness=1,
+                                      command=self.prompt_auth_key)
+        self.btn_auth_key.pack(side=tk.RIGHT, padx=(0, 10))
 
         # Active Scan Progress Card
         self.scan_progress_card = tk.Frame(container, bg=self.c_card, padx=20, pady=16,
@@ -1197,44 +1205,37 @@ class AntivirusGUI:
             self.do_update_db()
 
     def manual_update_db(self):
-        try:
-            if self.auth_key_rejected:
-                raise AuthKeyError("abuse.ch rejected the saved Auth-Key. Enter a new one.")
-            load_credential()
-        except AuthKeyError as e:
-            if not self.prompt_auth_key(str(e)):
-                return
         threading.Thread(target=self.do_update_db, daemon=True).start()
 
-    def prompt_auth_key(self, reason):
-        """Asks for the abuse.ch key or export link and saves it. Returns True once saved."""
+    def prompt_auth_key(self):
+        """Saves an optional abuse.ch key or export link, then updates with it."""
         text = simpledialog.askstring(
             "abuse.ch Auth-Key",
-            f"{reason}\n\n"
+            "Optional: updates already work without a key.\n\n"
             "Paste your Auth-Key (adds malware from the last 48 hours), or the full SHA256\n"
             "download link from https://bazaar.abuse.ch/export/ (gets the complete list).\n\n"
             "It is stored encrypted on this PC.",
             show="*", parent=self.root)
         if not text:
-            return False
+            return
         try:
             save_credential(text)
         except Exception as e:
             messagebox.showerror("abuse.ch Auth-Key", str(e))
-            return False
-        self.auth_key_rejected = False
-        return True
+            return
+        self.manual_update_db()
 
     def do_update_db(self):
         self.log_message("Downloading latest signature definitions...")
         self.root.after(0, lambda: self.btn_update.config(state=tk.DISABLED))
         try:
-            download_database()
-            self.log_message("✅ Definitions downloaded and synced successfully.", level="SAFE")
+            try:
+                count = download_database()
+            except AuthKeyError as e:
+                self.log_message(f"⚠️ {e} Using the free list instead. Click 🔑 to enter a new key.", level="WARN")
+                count = download_database(use_key=False)
+            self.log_message(f"✅ Definitions downloaded and synced successfully: {count:,} signatures.", level="SAFE")
             self.set_gui_state("safe", "System Shields Fully Operational", "Database definitions updated to current release.")
-        except AuthKeyError as e:
-            self.auth_key_rejected = True
-            self.log_message(f"❌ Definitions not updated: {e} Then click Update Definitions.", level="WARN")
         except Exception as e:
             self.log_message(f"❌ Failed to download definitions: {e}", level="WARN")
         finally:

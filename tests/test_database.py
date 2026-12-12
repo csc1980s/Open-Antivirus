@@ -19,6 +19,10 @@ class FakeResponse:
         self.content = content
         self.status_code = status_code
 
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code))
+
 
 @pytest.fixture(autouse=True)
 def workdir(tmp_path, monkeypatch):
@@ -39,9 +43,22 @@ def test_parse_credential():
             database.parse_credential(bad)
 
 
-def test_missing_key(monkeypatch):
+def test_free_list_merges_without_key(monkeypatch):
+    serve(monkeypatch, FakeResponse("\n".join(make_hashes(0, 5)).encode()))
+    database.download_database()
     monkeypatch.delenv(database.CREDENTIAL_ENV)
-    with pytest.raises(database.AuthKeyError):
+    monkeypatch.setattr(database, "FREE_LIST_FILE_SIZE", 1000)
+    parts = {"aa": make_hashes(3, 1000), "ab": make_hashes(1003, 10), "ac": make_hashes(9000, 10)}
+    monkeypatch.setattr(database.requests, "get", lambda url, timeout: FakeResponse(
+        "\n".join(parts[url[-6:-4]]).encode()))
+    assert database.download_database() == 1013
+    assert database.load_database() == make_hashes(0, 1013)
+
+
+def test_short_free_list_rejected(monkeypatch):
+    monkeypatch.delenv(database.CREDENTIAL_ENV)
+    serve(monkeypatch, FakeResponse("\n".join(make_hashes(0, 5)).encode()))
+    with pytest.raises(ValueError, match="Integrity"):
         database.download_database()
 
 

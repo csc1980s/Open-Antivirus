@@ -11,11 +11,15 @@ import requests
 # The path to the malware signature database file
 DATABASE_FILE = "malware_database.txt"
 
-# abuse.ch file exports need a free personal Auth-Key (https://auth.abuse.ch/).
+# Default source, no key needed: community list updated hourly (MIT license).
+# Split into files -aa, -ab, ... of up to FREE_LIST_FILE_SIZE hashes each.
+FREE_LIST_URL = "https://raw.githubusercontent.com/romainmarcoux/malicious-hash/main/full-hash-sha256-{}.txt"
+FREE_LIST_FILE_SIZE = 131072
+
+# Optional larger source: abuse.ch file exports need a free personal Auth-Key (https://auth.abuse.ch/).
 # Since 21 October 2026 the old keyless export URLs answer "410 Gone".
 EXPORT_HOST = "mb-api.abuse.ch"
 EXPORT_PATH = "/v2/files/exports/"
-EXPORT_PAGE = "https://bazaar.abuse.ch/export/"
 # Used when only a key is given: hashes added in the last 48 hours, merged into the database
 DEFAULT_EXPORT = "recent.csv"
 
@@ -28,7 +32,7 @@ _HASH_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 
 
 class AuthKeyError(Exception):
-    """The abuse.ch Auth-Key is missing, malformed or rejected."""
+    """The abuse.ch Auth-Key is malformed, unreadable or rejected."""
 
 
 def parse_credential(text):
@@ -62,7 +66,7 @@ def save_credential(text):
 
 
 def load_credential():
-    """Returns (auth_key, export_filename), or raises AuthKeyError if none is usable."""
+    """Returns (auth_key, export_filename), or None if no key is set up."""
     text = os.environ.get(CREDENTIAL_ENV)
     if not text and os.path.exists(CREDENTIAL_FILE):
         try:
@@ -72,7 +76,7 @@ def load_credential():
         except Exception:
             raise AuthKeyError("The saved abuse.ch Auth-Key cannot be unlocked. Enter it again.") from None
     if not text:
-        raise AuthKeyError("A free abuse.ch Auth-Key is required. Get one at https://auth.abuse.ch/")
+        return None
     return parse_credential(text)
 
 
@@ -87,6 +91,21 @@ def _fetch_export(key, filename):
     if response.status_code != 200:
         raise RuntimeError(f"{EXPORT_HOST} returned HTTP {response.status_code} for {filename}")
     return response.content
+
+
+def _fetch_free_list():
+    hashes = set()
+    for suffix in ("aa", "ab", "ac", "ad", "ae", "af", "ag", "ah"):
+        response = requests.get(FREE_LIST_URL.format(suffix), timeout=60)
+        if response.status_code == 404 and hashes:
+            break
+        response.raise_for_status()
+        part = _extract_hashes(response.content)
+        hashes |= part
+        # A partly filled file is the last current one; later files are stale leftovers
+        if len(part) < FREE_LIST_FILE_SIZE:
+            break
+    return hashes
 
 
 def _extract_hashes(content):
@@ -121,29 +140,31 @@ def _checksum_matches():
     return h.hexdigest() == expected_hash
 
 
-def download_database():
+def download_database(use_key=True):
     """
-    Updates the malware signature database from MalwareBazaar.
-    A full export replaces the database; a "recent" export is merged into it.
+    Updates the malware signature database and returns the number of signatures.
+    Without an abuse.ch key (or with use_key=False) the free community list is merged into the database. With one,
+    a full MalwareBazaar export replaces the database and a "recent" export is merged into it.
     The file is replaced atomically, so a failed update leaves the old database in place.
     """
-    key, filename = load_credential()
+    credential = load_credential() if use_key else None
+    filename = credential[1] if credential else "free community list"
     print(f"Downloading malware signatures ({filename})...")
-    hashes = _extract_hashes(_fetch_export(key, filename))
+    hashes = _extract_hashes(_fetch_export(*credential)) if credential else _fetch_free_list()
     if not hashes:
         raise ValueError(f"No SHA-256 signatures found in {filename}")
 
-    if "recent" in filename.lower():
-        if os.path.exists(DATABASE_FILE):
-            if _checksum_matches() is False:
-                raise ValueError("Local database failed its checksum, so recent signatures were not merged. "
-                                 f"Use the full SHA256 export link from {EXPORT_PAGE}")
-            hashes |= _read_database()
-    elif len(hashes) < MIN_SIGNATURES:
+    merge = credential is None or "recent" in filename.lower()
+    if (not merge or credential is None) and len(hashes) < MIN_SIGNATURES:
         raise ValueError(f"Integrity check failed: Expected >= {MIN_SIGNATURES:,} valid SHA-256 signatures, "
                          f"got {len(hashes)}")
+    if merge and os.path.exists(DATABASE_FILE):
+        if _checksum_matches() is False:
+            raise ValueError("Local database failed its checksum, so new signatures were not merged. "
+                             f"Delete {DATABASE_FILE} and update again to rebuild it.")
+        hashes |= _read_database()
 
-    data = ("# MalwareBazaar SHA-256 signatures (https://bazaar.abuse.ch/)\n"
+    data = ("# Malware SHA-256 signatures\n"
             + "\n".join(sorted(hashes)) + "\n").encode("utf-8")
     tmp_file = f"{DATABASE_FILE}.tmp"
     try:
@@ -158,7 +179,7 @@ def download_database():
         f.write(db_digest)
 
     print(f"Malware signature database updated: {len(hashes):,} signatures (SHA-256: {db_digest[:16]}...).")
-    return True
+    return len(hashes)
 
 
 def _read_database():
